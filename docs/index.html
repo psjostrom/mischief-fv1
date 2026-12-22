@@ -741,24 +741,24 @@
 </footer>
 <script>
 const audio = new Audio();
-let playing = null;
-function show(button) {
-  if (playing) playing.setAttribute('aria-pressed', 'false');
-  playing = button;
-  if (playing) playing.setAttribute('aria-pressed', 'true');
+let current = null;
+const failed = document.createElement('span');
+failed.setAttribute('role', 'status');
+failed.textContent = 'Could not play the clip. Try again.';
+function sync() {
+  document.querySelectorAll('.play[aria-pressed="true"]').forEach(b => b.setAttribute('aria-pressed', 'false'));
+  if (current && !audio.paused && !audio.error) current.setAttribute('aria-pressed', 'true');
 }
-audio.addEventListener('ended', () => show(null));
+for (const type of ['play', 'pause', 'ended', 'error']) audio.addEventListener(type, sync);
+audio.addEventListener('error', () => current.parentElement.append(failed));
 document.addEventListener('click', event => {
   const button = event.target.closest('.play');
   if (!button) return;
-  if (button === playing) { audio.pause(); show(null); return; }
-  show(button);
+  failed.remove();
+  if (button === current && !audio.paused && !audio.error) { audio.pause(); return; }
+  current = button;
   audio.src = button.dataset.src;
-  audio.play().catch(error => {
-    if (error.name === 'AbortError') return;  // another clip took over before this one started
-    show(null);
-    button.textContent = 'Could not play';
-  });
+  audio.play().catch(sync);  // the error event reports a clip that does not load
 });
 </script>
 </body>

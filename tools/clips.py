@@ -31,7 +31,10 @@ def render(job):
         wav, m4a = Path(tmp, 'clip.wav'), Path(tmp, 'clip.m4a')
         wav.write_bytes(listen.render(key, 'guitar', *knobs))
         subprocess.run(['afconvert', '-f', 'm4af', '-d', 'aac@44100', '-b', '64000', str(wav), str(m4a)], check=True)
-        (AUDIO / name).write_bytes(m4a.read_bytes())
+        # A clip that exists is never rendered again, so only a whole file may get the name.
+        part = AUDIO / (name + '.part')
+        part.write_bytes(m4a.read_bytes())
+        part.replace(AUDIO / name)
     return name
 
 
