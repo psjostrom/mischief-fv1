@@ -110,7 +110,7 @@ ln -s ~/backup/mischief-notes.json notes.json
 
 ### Listening before you flash
 
-Each card in the flasher plays its patch live, and you turn the knobs while it sounds. Two clips are built in: a Karplus-Strong guitar phrase and a saw-synth pad. Put your own clips, such as a DI guitar recording, in `samples/`, which git ignores. Any format `afconvert` reads works, and the first minute plays in a loop. Every clip is scaled to peak at -15 dBFS, the level a guitar through a pedalboard reaches the FV-1 at.
+Each card in the flasher plays its patch live, and you turn the knobs while it sounds. Two clips are built in: a recorded guitar and a saw-synth pad. Put your own clips, such as a DI guitar recording, in `samples/`, which git ignores. Any format `afconvert` reads works, and the first minute plays in a loop. Every clip is scaled to peak at -15 dBFS, the level a guitar through a pedalboard reaches the FV-1 at.
 
 The site and the flasher run the patch's machine code in `docs/fv1.js`, a JavaScript version of `tools/fv1sim.py`. `tools/check_web.py` checks that the two give the same samples, and it needs Node.
 

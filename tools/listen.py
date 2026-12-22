@@ -5,8 +5,8 @@ This file holds the clips, and runs one through the machine code in
 tools/fv1sim.py from a terminal. fv1sim.py does not match the chip for every pattern, so a
 patch that sounds right here can still fail on the pedal.
 
-Two clips are built in code: a Karplus-Strong guitar phrase and a saw-synth
-pad. Every audio file in samples/ is a clip too. macOS afconvert turns it
+Two clips are built in: a recorded guitar, docs/guitar.wav, and a saw-synth pad
+made in code. Every audio file in samples/ is a clip too. macOS afconvert turns it
 into 16-bit mono at the FV-1's 32768 Hz, and only its first MAX_SECONDS are
 played. Every clip is scaled to the level a guitar reaches the Arachnid's
 FV-1 at, and dry and wet get the same playback gain.
@@ -34,7 +34,20 @@ MAX_SECONDS = 60
 PEAK = 10 ** (-15 / 20)  # a guitar through the pedalboard peaks near -15 dBFS at the Arachnid's FV-1
 GAIN = 10 ** (9 / 20)  # dry and wet alike, so the dry peak plays at -6 dBFS
 SAMPLES = ROOT / 'samples'
-BUILT_IN = {'guitar': 'Guitar (Karplus-Strong)', 'synth': 'Synth pad'}
+BUILT_IN = {'guitar': 'Guitar', 'synth': 'Synth pad'}
+
+
+def to_peak(xs):
+    """The samples, scaled to peak at PEAK."""
+    peak = max(map(abs, xs)) or 1
+    return [x * PEAK / peak for x in xs]
+
+
+def read(path):
+    """The first MAX_SECONDS of a 16-bit mono WAV."""
+    with wave.open(str(path)) as w:
+        raw = w.readframes(MAX_SECONDS * FS)
+    return struct.unpack('<%dh' % (len(raw) // 2), raw)
 
 
 def hz(midi):
@@ -54,8 +67,9 @@ def pluck(out, at, f, secs, rng):
         i += 1
 
 
-def guitar():
-    """An E minor arpeggio, a short melody, then a strummed chord that rings out."""
+def phrase():
+    """The guitar that tools/fv1sim.py checks patches with, peaking at PEAK:
+    an E minor arpeggio, a short melody, then a strummed chord that rings out."""
     rng = random.Random(1)
     out = [0.0] * (8 * FS)
     t = 0.0
@@ -68,7 +82,7 @@ def guitar():
         t += dur
     for k, note in enumerate((43, 47, 50, 55, 59, 67)):
         pluck(out, int((t + 0.15) * FS) + k * 300, hz(note), 3.5, rng)
-    return out
+    return to_peak(out)
 
 
 def synth():
@@ -96,19 +110,18 @@ def clips():
 @functools.lru_cache(maxsize=8)
 def clip(name, mtime):
     """The clip's samples, peaking at PEAK. mtime renews the cache when a file changes."""
-    if name in BUILT_IN:
-        xs = guitar() if name == 'guitar' else synth()
+    if name == 'guitar':
+        xs = read(ROOT / 'docs' / 'guitar.wav')
+    elif name == 'synth':
+        xs = synth()
     else:
         with tempfile.NamedTemporaryFile(suffix='.wav') as tmp:
             r = subprocess.run(['afconvert', '-f', 'WAVE', '-d', 'LEI16@%d' % FS, '-c', '1', '--mix',
                                 str(SAMPLES / name), tmp.name], capture_output=True, text=True)
             if r.returncode:
                 raise ValueError('afconvert cannot read %s: %s' % (name, r.stderr.strip()))
-            with wave.open(tmp.name) as w:
-                raw = w.readframes(MAX_SECONDS * FS)
-        xs = [int.from_bytes(raw[i:i + 2], 'little', signed=True) for i in range(0, len(raw), 2)]
-    peak = max(map(abs, xs)) or 1
-    return tuple(x * PEAK / peak for x in xs)
+            xs = read(tmp.name)
+    return tuple(to_peak(xs))
 
 
 def clip_samples(name):

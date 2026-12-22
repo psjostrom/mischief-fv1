@@ -5,7 +5,7 @@
 const SECONDS = 60;        // how much of a recording plays
 const MAX_BYTES = 20e6;    // the browser decodes the whole file, which a phone has no memory for when it is long
 
-let ctx, node, live;       // made at the first Play, because a browser allows sound only after a tap
+let ctx, node;             // made at the first Play, because a browser allows sound only after a tap
 let card = null;           // the card that plays
 const FIRST = document.body.dataset.clip ?? 'guitar.wav';
 let wanted = FIRST;        // the URL of the clip to play
@@ -54,15 +54,22 @@ async function decode(bytes) {
   }
   const peak = clip.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
   if (!peak) throw new Error('the clip is silent');
-  return clip.map(v => v * live.peak / peak);
+  return clip.map(v => v * Number(document.body.dataset.peak) / peak);
 }
+
+// The flasher explains a refusal in plain text, such as an assembler error.
+class Refused extends Error {}
+export const why = err => err instanceof Refused ? err.message : 'Could not start the sound. Try again.';
 
 async function get(url) {
   const r = await fetch(url);
-  if (!r.ok) throw new Error(url + ' ' + r.status);
-  return r;
+  if (r.ok) return r;
+  if (r.headers.get('Content-Type')?.startsWith('text/plain')) throw new Refused(await r.text());
+  throw new Error(url + ' ' + r.status);
 }
 
+// Resolves when the worklet has the wanted clip. A choice made during the load
+// replaces the clip that is loading.
 let ready;
 async function start() {
   if (!ctx) {
@@ -73,19 +80,31 @@ async function start() {
   }
   ctx.resume();
   ready ??= (async () => {
-    [live] = await Promise.all([get('live.json').then(r => r.json()), ctx.audioWorklet.addModule('fv1.js')]);
+    await ctx.audioWorklet.addModule('fv1.js');
     node = new AudioWorkletNode(ctx, 'fv1', { numberOfInputs: 0, outputChannelCount: [1] });
-    node.port.postMessage({ gain: live.gain });
+    node.port.postMessage({ gain: Number(document.body.dataset.gain) });
+    node.port.onmessage = ({ data }) => {
+      const c = card;
+      stop();
+      if (c) say(c, data.error);
+    };
     node.connect(ctx.destination);
   })().catch(err => { ready = null; throw err; });
   await ready;
-  const url = wanted;
-  if (url === loaded) return;
-  const clip = await decode(await (await get(url)).arrayBuffer());
-  if (url !== wanted) return;  // a newer choice replaces this one
-  node.port.postMessage({ clip });
-  loaded = url;
+  while (loaded !== wanted) {
+    const url = wanted;
+    try {
+      const clip = await decode(await (await get(url)).arrayBuffer());
+      if (url !== wanted) continue;
+      node.port.postMessage({ clip });
+      loaded = url;
+    } catch (err) {
+      if (url === wanted) throw err;
+    }
+  }
 }
+
+export const clipNow = () => wanted;
 
 // Plays every patch on another clip. A clip that fails leaves the one before it.
 export async function useClip(url) {
@@ -100,17 +119,19 @@ export async function useClip(url) {
   }
 }
 
+// The code is fetched at every Play, because the flasher's user edits patches
+// while the page is open. The site's server ignores the query.
 async function play(c) {
   card = c;
   say(c, '');
   try {
-    await start();
+    const [patches] = await Promise.all([get('live.json?patch=' + c.id).then(r => r.json()), start()]);
     if (card !== c) return;  // another card, or Stop, was pressed during the load
-    node.port.postMessage({ knobs: knobs(c), words: live.patches[c.id] });
+    node.port.postMessage({ knobs: knobs(c), words: patches[c.id] });
   } catch (err) {
     if (card !== c) return;
-    card = null;
-    say(c, 'Could not start the sound. Try again.');
+    stop();
+    say(c, why(err));
   }
   sync();
 }

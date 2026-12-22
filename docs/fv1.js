@@ -120,8 +120,15 @@ if (typeof registerProcessor === 'function') {
         if (data.gain) this.gain = data.gain;
         if (data.clip) { this.clip = data.clip; this.at = 0; }
         if (data.knobs) this.knobs = data.knobs;
-        if (data.words) { this.chip = new FV1(data.words); this.at = 0; this.mix = this.knobs[3]; }
-        if (data.stop) this.chip = null;
+        if (data.words || data.stop) this.chip = null;
+        if (!data.words) return;
+        try {
+          this.chip = new FV1(data.words);
+        } catch (err) {
+          this.port.postMessage({ error: err.message });
+        }
+        this.at = 0;
+        this.mix = this.knobs[3];
       };
     }
 

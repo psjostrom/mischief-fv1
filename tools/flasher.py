@@ -165,11 +165,12 @@ def page():
         '<b class="slot-name"></b><span class="slot-kind"></span>'
         '<button class="clear" type="button" aria-label="Empty Mode %d">&times;</button></li>' % (i, i + 1, i + 1)
         for i in range(8))
+    clips = {'clip?name=' + quote(name): label for name, label in listen.clips().items()}
     data = json.dumps({
         'patches': {p['key']: {'name': p['name'], 'kind': p['kind'],
                                'card': guide.card(p, guide.places(p['key']))}
                     for p in every},
-        'clips': listen.clips(),
+        'clips': clips,
         # A patch that has left the catalogue since the flash shows as an empty slot.
         'chip': [k if k in known else None for k, _ in read_chip()],
         'flashed': dict(read_chip()),
@@ -178,7 +179,7 @@ def page():
         'code': {p['key']: guide.code_hash(p['key']) for p in every},
     }).replace('</', '<\\/')
     return (TEMPLATE.replace('{head}', guide.FONTS).replace('{slots}', slots)
-            .replace('{clip}', quote(next(iter(listen.clips())))).replace('{tiles}', tiles).replace('{data}', data))
+            .replace('{levels}', guide.LEVELS).replace('{clip}', next(iter(clips))).replace('{tiles}', tiles).replace('{data}', data))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -195,21 +196,32 @@ class Handler(BaseHTTPRequestHandler):
     def answer(self, ok, message, log=(), **more):
         self.reply(200, 'application/json', json.dumps({'ok': ok, 'message': message, 'log': list(log), **more}).encode())
 
+    def make(self, kind, body):
+        """Reply with what body returns, or with the reason it failed for the card to show."""
+        try:
+            made = body()
+        except subprocess.CalledProcessError as err:
+            return self.reply(500, 'text/plain; charset=utf-8', ((err.stderr or err.stdout or b'').strip() or str(err).encode()))
+        except (ValueError, OSError) as err:
+            return self.reply(500, 'text/plain; charset=utf-8', str(err).encode())
+        self.reply(200, kind, made)
+
     def do_GET(self):
         if self.headers.get('Host') not in HOSTS:
             return self.reply(403, 'text/plain', b'forbidden')
         url = urlsplit(self.path)
+        ask = {k: v[0] for k, v in parse_qs(url.query).items()}
+        # Another site can link to the page, but not load what the page loads.
+        if url.path != '/' and self.headers.get('Sec-Fetch-Site') in ('cross-site', 'same-site'):
+            return self.reply(403, 'text/plain', b'forbidden')
         if url.path == '/':
             self.reply(200, 'text/html; charset=utf-8', page().encode())
         elif url.path in SERVED:
             self.reply(200, SERVED[url.path], Path('docs' + url.path).read_bytes())
-        elif url.path == '/live.json':
-            self.reply(200, 'application/json', guide.live().encode())
-        elif url.path == '/clip' and (name := parse_qs(url.query).get('name', [''])[0]) in listen.clips():
-            try:
-                self.reply(200, 'audio/wav', listen.wav(listen.clip_samples(name)))
-            except ValueError as err:
-                self.reply(500, 'text/plain; charset=utf-8', str(err).encode())
+        elif url.path == '/live.json' and ask.get('patch') in {p['key'] for p in guide.patches()}:
+            self.make('application/json', lambda: guide.live([ask['patch']]).encode())
+        elif url.path == '/clip' and ask.get('name') in listen.clips():
+            self.make('audio/wav', lambda: listen.wav(listen.clip_samples(ask['name'])))
         else:
             self.reply(404, 'text/plain', b'not found')
 
@@ -328,7 +340,7 @@ button { font: inherit; color: inherit; }
 }
 </style>
 </head>
-<body data-clip="clip?name={clip}">
+<body {levels} data-clip="{clip}">
 <header class="hero">
   <p class="eyebrow">Mischief</p>
   <h1>Flasher</h1>
@@ -376,7 +388,7 @@ button { font: inherit; color: inherit; }
   </dialog>
 </main>
 <script type="module">
-import { say, stop, useClip } from './player.js';
+import { clipNow, say, stop, useClip, why } from './player.js';
 
 const DATA = {data};
 const NOTES = DATA.notes;
@@ -395,7 +407,6 @@ while (chip.length < 8) chip.push(null);
 let slots = chip.slice();
 let armed = null;
 let busy = false;
-let clipChoice = Object.keys(DATA.clips)[0];
 const saveTimers = {};
 const unsaved = {};  // the edited fields of each patch that the server has not saved yet
 
@@ -441,21 +452,18 @@ function clipMenu(card) {
   const menu = document.createElement('select');
   menu.className = 'clip';
   menu.setAttribute('aria-label', 'Clip');
-  Object.entries(DATA.clips).forEach(([id, label]) => menu.add(new Option(label, id)));
-  menu.value = clipChoice;
+  Object.entries(DATA.clips).forEach(([url, label]) => menu.add(new Option(label, url)));
+  menu.value = clipNow();
   menu.addEventListener('change', async () => {
-    const before = clipChoice;
-    const picked = clipChoice = menu.value;
-    const showChoice = () => document.querySelectorAll('.clip').forEach(m => { m.value = clipChoice; });
-    showChoice();
+    const showClip = () => document.querySelectorAll('.clip').forEach(m => { m.value = clipNow(); });
     say(card, '');
+    const loading = useClip(menu.value);
+    showClip();
     try {
-      await useClip('clip?name=' + encodeURIComponent(picked));
+      await loading;
     } catch (err) {
-      if (clipChoice !== picked) return;
-      clipChoice = before;
-      showChoice();
-      say(card, 'Could not play ' + DATA.clips[picked] + '.');
+      showClip();
+      say(card, why(err));
     }
   });
   return menu;

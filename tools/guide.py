@@ -3,8 +3,8 @@
 Every knob value on the page is computed from the `equ` constants at the top
 of each patch, with the same formulas the patch uses. Hand-copied numbers
 drift every time a range changes, so the page is generated instead. The
-flasher site shows the same cards. live.json and guitar.wav hold what
-docs/player.js plays: the patches' machine code and the guitar clip.
+flasher site shows the same cards. live.json holds the patches'
+machine code, which docs/player.js plays.
 
 Run it with `make docs`.
 """
@@ -79,7 +79,7 @@ def code_hash(key):
 def words(key):
     """The patch's machine code, 128 numbers."""
     with tempfile.NamedTemporaryFile(suffix='.bin') as f:
-        subprocess.run(['asfv1', '-q', '-b', 'patches/%s.asm' % key, f.name], check=True)
+        subprocess.run(['asfv1', '-q', '-b', 'patches/%s.asm' % key, f.name], check=True, capture_output=True)
         return list(struct.unpack('>128I', f.read()))
 
 
@@ -553,6 +553,9 @@ FONTS = '''<link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="guide.css">
 '''
 
+# docs/player.js scales each clip to the peak and plays it with the gain.
+LEVELS = 'data-peak="%r" data-gain="%r"' % (listen.PEAK, listen.GAIN)
+
 SOURCES = (
     ('Dytronics Tri-Stereo Chorus manual (Universal Audio)', 'https://media.uaudio.com/support/manuals/dd/Dytronics%20Tri-Stereo%20Chorus%20Manual.pdf'),
     ('Fairfield Circuitry Shallow Water spec sheet', 'https://cdn.shopify.com/s/files/1/0234/8231/files/KFM-specs.pdf'),
@@ -619,7 +622,7 @@ def page():
 <meta property="og:image:alt" content="The Mischief catalogue">
 <meta name="twitter:card" content="summary_large_image">
 {FONTS}</head>
-<body>
+<body {LEVELS}>
 <header class="hero">
   <p class="eyebrow">PedalPCB Arachnid · Spin FV-1</p>
   <h1>Mischief</h1>
@@ -638,7 +641,7 @@ def page():
     <h2 id="patches-h">All patches</h2>
     <p class="hint">Each card shows what Control 1 to 3 set, with the value at 7:00, noon and 5:00, and three settings to start from.</p>
     <p class="hint">Press Play on a card and turn its knobs while it sounds. The buttons under the knobs are the card's presets. Your browser runs the patch's own machine code in a simulator of the FV-1. The simulator was checked against recordings of a real Arachnid, but the pedal can still sound different.</p>
-    <p class="hint">The guitar is synthesized. To hear the patches on your own playing, pick a recording of a dry guitar. Its first minute plays in a loop, and the file stays on your device.</p>
+    <p class="hint">The guitar is a real one, recorded through a compressor and an amp modeller. To hear the patches on your own playing, pick a recording of a dry guitar. Its first minute plays in a loop, and the file stays on your device.</p>
     <p class="own"><label for="own">Your recording</label> <input id="own" type="file" accept="audio/*"> <span id="own-status" role="status"></span></p>
     <div class="index">{index}</div>
   </section>
@@ -656,17 +659,15 @@ def page():
 '''
 
 
-def live():
-    """What docs/player.js needs to play the patches."""
-    return json.dumps({'peak': listen.PEAK, 'gain': listen.GAIN, 'patches': {p['key']: words(p['key']) for p in patches()}},
-                      separators=(',', ':')) + '\n'
+def live(keys):
+    """The machine code that docs/player.js plays, by patch."""
+    return json.dumps({k: words(k) for k in keys}, separators=(',', ':')) + '\n'
 
 
 def main():
     text = page()  # an error here leaves the old page in place
     Path('docs/index.html').write_text(text)
-    Path('docs/live.json').write_text(live())
-    Path('docs/guitar.wav').write_bytes(listen.wav([x / listen.PEAK for x in listen.clip_samples('guitar')]))
+    Path('docs/live.json').write_text(live(p['key'] for p in patches()))
 
 
 if __name__ == '__main__':
