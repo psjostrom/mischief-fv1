@@ -200,8 +200,6 @@ class Handler(BaseHTTPRequestHandler):
         """Reply with what body returns, or with the reason it failed for the card to show."""
         try:
             made = body()
-        except subprocess.CalledProcessError as err:
-            return self.reply(500, 'text/plain; charset=utf-8', ((err.stderr or err.stdout or b'').strip() or str(err).encode()))
         except (ValueError, OSError) as err:
             return self.reply(500, 'text/plain; charset=utf-8', str(err).encode())
         self.reply(200, kind, made)
@@ -340,7 +338,7 @@ button { font: inherit; color: inherit; }
 }
 </style>
 </head>
-<body {levels} data-clip="{clip}">
+<body {levels} data-edited data-clip="{clip}">
 <header class="hero">
   <p class="eyebrow">Mischief</p>
   <h1>Flasher</h1>

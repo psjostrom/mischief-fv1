@@ -35,7 +35,7 @@ function show(c) {
 }
 
 function sync() {
-  const on = card && ctx.state === 'running' ? card : null;
+  const on = card && ctx?.state === 'running' ? card : null;
   document.querySelectorAll('.play').forEach(b => { b.textContent = cardOf(b) === on ? 'Stop' : 'Play'; });
 }
 
@@ -119,13 +119,21 @@ export async function useClip(url) {
   }
 }
 
-// The code is fetched at every Play, because the flasher's user edits patches
-// while the page is open. The site's server ignores the query.
+// The machine code by patch. The flasher's user edits patches while the page is
+// open, so there each Play fetches the code again.
+let all;
+function code(c) {
+  if ('edited' in document.body.dataset) return get('live.json?patch=' + c.id).then(r => r.json());
+  return all ??= get('live.json').then(r => r.json()).catch(err => { all = null; throw err; });
+}
+
 async function play(c) {
   card = c;
+  node?.port.postMessage({ stop: true });  // the card before it is silent during the load
+  sync();
   say(c, '');
   try {
-    const [patches] = await Promise.all([get('live.json?patch=' + c.id).then(r => r.json()), start()]);
+    const [patches] = await Promise.all([code(c), start()]);
     if (card !== c) return;  // another card, or Stop, was pressed during the load
     node.port.postMessage({ knobs: knobs(c), words: patches[c.id] });
   } catch (err) {

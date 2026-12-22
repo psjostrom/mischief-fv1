@@ -34,6 +34,7 @@ MAX_SECONDS = 60
 PEAK = 10 ** (-15 / 20)  # a guitar through the pedalboard peaks near -15 dBFS at the Arachnid's FV-1
 GAIN = 10 ** (9 / 20)  # dry and wet alike, so the dry peak plays at -6 dBFS
 SAMPLES = ROOT / 'samples'
+GUITAR = ROOT / 'docs' / 'guitar.wav'
 BUILT_IN = {'guitar': 'Guitar', 'synth': 'Synth pad'}
 
 
@@ -111,7 +112,7 @@ def clips():
 def clip(name, mtime):
     """The clip's samples, peaking at PEAK. mtime renews the cache when a file changes."""
     if name == 'guitar':
-        xs = read(ROOT / 'docs' / 'guitar.wav')
+        xs = read(GUITAR)
     elif name == 'synth':
         xs = synth()
     else:
@@ -125,7 +126,7 @@ def clip(name, mtime):
 
 
 def clip_samples(name):
-    return clip(name, 0 if name in BUILT_IN else (SAMPLES / name).stat().st_mtime)
+    return clip(name, 0 if name == 'synth' else (GUITAR if name == 'guitar' else SAMPLES / name).stat().st_mtime)
 
 
 def wav(xs):

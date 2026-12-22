@@ -79,7 +79,9 @@ def code_hash(key):
 def words(key):
     """The patch's machine code, 128 numbers."""
     with tempfile.NamedTemporaryFile(suffix='.bin') as f:
-        subprocess.run(['asfv1', '-q', '-b', 'patches/%s.asm' % key, f.name], check=True, capture_output=True)
+        r = subprocess.run(['asfv1', '-q', '-b', 'patches/%s.asm' % key, f.name], capture_output=True, text=True)
+        if r.returncode:
+            raise ValueError('patches/%s.asm does not assemble: %s' % (key, (r.stderr + r.stdout).strip()))
         return list(struct.unpack('>128I', f.read()))
 
 
