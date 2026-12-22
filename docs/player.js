@@ -1,11 +1,15 @@
-// The Listen controls on the cards. One FV-1 plays for the whole page, so a
-// new patch stops the one before it.
+// The Listen controls on the cards, on the site and in the flasher. One FV-1
+// plays for the whole page, so a new patch stops the one before it. A page
+// names its first clip in data-clip on the body, or gets the built-in guitar.
 
 const SECONDS = 60;        // how much of a recording plays
 const MAX_BYTES = 20e6;    // the browser decodes the whole file, which a phone has no memory for when it is long
 
 let ctx, node, live;       // made at the first Play, because a browser allows sound only after a tap
 let card = null;           // the card that plays
+const FIRST = document.body.dataset.clip ?? 'guitar.wav';
+let wanted = FIRST;        // the URL of the clip to play
+let loaded = null;         // the URL of the clip that the worklet has
 const status = document.createElement('p');
 status.className = 'status';
 status.setAttribute('role', 'status');
@@ -35,7 +39,7 @@ function sync() {
   document.querySelectorAll('.play').forEach(b => { b.textContent = cardOf(b) === on ? 'Stop' : 'Play'; });
 }
 
-function say(c, text) {
+export function say(c, text) {
   status.textContent = text;
   c.querySelector('.hear').append(status);
 }
@@ -60,7 +64,7 @@ async function get(url) {
 }
 
 let ready;
-function start() {
+async function start() {
   if (!ctx) {
     // Safari mutes web audio when the phone is on silent, unless the page plays media.
     if (navigator.audioSession) navigator.audioSession.type = 'playback';
@@ -69,15 +73,31 @@ function start() {
   }
   ctx.resume();
   ready ??= (async () => {
-    const [json, guitar] = await Promise.all([
-      get('live.json').then(r => r.json()), get('guitar.wav').then(r => r.arrayBuffer()), ctx.audioWorklet.addModule('fv1.js')]);
-    live = json;
+    [live] = await Promise.all([get('live.json').then(r => r.json()), ctx.audioWorklet.addModule('fv1.js')]);
     node = new AudioWorkletNode(ctx, 'fv1', { numberOfInputs: 0, outputChannelCount: [1] });
     node.port.postMessage({ gain: live.gain });
-    node.port.postMessage({ clip: await decode(guitar) });
     node.connect(ctx.destination);
   })().catch(err => { ready = null; throw err; });
-  return ready;
+  await ready;
+  const url = wanted;
+  if (url === loaded) return;
+  const clip = await decode(await (await get(url)).arrayBuffer());
+  if (url !== wanted) return;  // a newer choice replaces this one
+  node.port.postMessage({ clip });
+  loaded = url;
+}
+
+// Plays every patch on another clip. A clip that fails leaves the one before it.
+export async function useClip(url) {
+  wanted = url;
+  try {
+    await start();
+  } catch (err) {
+    if (wanted === url) wanted = loaded ?? FIRST;
+    throw err;
+  } finally {
+    if (!card) ctx.suspend();
+  }
 }
 
 async function play(c) {
@@ -95,10 +115,10 @@ async function play(c) {
   sync();
 }
 
-function stop() {
+export function stop() {
   card = null;
   node?.port.postMessage({ stop: true });
-  ctx.suspend();
+  ctx?.suspend();
   sync();
 }
 
@@ -122,9 +142,9 @@ document.addEventListener('input', ({ target }) => {
   if (c === card) node?.port.postMessage({ knobs: knobs(c) });
 });
 
-const file = document.getElementById('own');
+const file = document.getElementById('own');  // the flasher has a menu of clips instead
 const note = document.getElementById('own-status');
-file.addEventListener('change', async () => {
+file?.addEventListener('change', async () => {
   const picked = file.files[0];
   if (!picked) return;
   if (picked.size > MAX_BYTES) {
@@ -132,14 +152,12 @@ file.addEventListener('change', async () => {
     return;
   }
   note.textContent = 'Loading.';
+  const url = URL.createObjectURL(picked);
   try {
-    await start();
-    const clip = await decode(await picked.arrayBuffer());
-    if (file.files[0] !== picked) return;  // a newer pick replaces this one
-    node.port.postMessage({ clip });
-    note.textContent = 'Every patch now plays ' + picked.name + (clip.length === SECONDS * ctx.sampleRate ? ', the first minute.' : '.');
+    await useClip(url);
+    if (file.files[0] === picked) note.textContent = 'Every patch now plays ' + picked.name + '.';
   } catch (err) {
     if (file.files[0] === picked) note.textContent = 'Could not read that file. Try a WAV, MP3 or M4A.';
   }
-  if (!card) ctx.suspend();
+  URL.revokeObjectURL(url);
 });

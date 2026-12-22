@@ -16,8 +16,9 @@ import re
 import struct
 import subprocess
 import tempfile
-import wave
 from pathlib import Path
+
+import listen
 
 FS = 32768
 EXP = lambda x: 2.0 ** (16 * x)  # the FV-1's EXP scale
@@ -499,9 +500,9 @@ def dial(h):
     return '<span class="dial" style="--a:%gdeg" aria-hidden="true"></span>' % ((h - 12) * 30)
 
 
-def card(pt, places=(), live=False):
+def card(pt, places=()):
     """One patch as an <article>. places lists (bank title, Mode) for each bank that holds it.
-    live adds the controls that docs/player.js plays the patch with."""
+    docs/player.js plays the patch with the card's controls."""
     e = html.escape
     # The pedal's order is Control 1 Rate, Control 2 X, Control 3 Amount.
     rate, amount, x = pt['knobs']
@@ -522,15 +523,13 @@ def card(pt, places=(), live=False):
     bench = '\n        <p class="bench"><span>Modelled on</span> %s</p>' % e(pt['bench']) if pt['bench'] else ''
     tags = '\n        <div class="tags">%s</div>' % tags if tags else ''
     issue = '\n      <p class="issue"><b>Known issue</b> %s</p>' % e(pt['issue']) if 'issue' in pt else ''
-    hear = ''
-    if live:
-        sets = settings(pt)
-        buttons = ''.join('<button class="set" type="button" aria-pressed="%s" data-knobs="%s">%s</button>'
-                          % (str(n == 'Noon').lower(), ' '.join('%g' % k for k in ks), e(n)) for n, ks in sets)
-        turns = ''.join('<label>%s<input type="range" min="0" max="1" step="0.01" value="%g" autocomplete="off"><output>%s</output></label>'
-                        % (n, k, clock(7 + 10 * k)) for n, k in zip(('Rate', 'X', 'Amount', 'Mix'), dict(sets)['Noon']))
-        hear = ('\n      <div class="hear" role="group" aria-label="Listen to %s"><button class="play" type="button">Play</button>'
-                '<div class="turn">%s</div><div class="sets">%s</div></div>' % (e(pt['name']), turns, buttons))
+    sets = settings(pt)
+    buttons = ''.join('<button class="set" type="button" aria-pressed="%s" data-knobs="%s">%s</button>'
+                      % (str(n == 'Noon').lower(), ' '.join('%g' % k for k in ks), e(n)) for n, ks in sets)
+    turns = ''.join('<label>%s<input type="range" min="0" max="1" step="0.01" value="%g" autocomplete="off"><output>%s</output></label>'
+                    % (n, k, clock(7 + 10 * k)) for n, k in zip(('Rate', 'X', 'Amount', 'Mix'), dict(sets)['Noon']))
+    hear = ('\n      <div class="hear" role="group" aria-label="Listen to %s"><button class="play" type="button">Play</button>'
+            '<div class="turn">%s</div><div class="sets">%s</div></div>' % (e(pt['name']), turns, buttons))
     return f'''
     <article class="patch g-{SLUG[pt['group']]}" id="{e(pt['key'])}">
       <header class="head">
@@ -600,7 +599,7 @@ def page():
     nav = ''.join('<a href="#group-%s">%s</a>' % (slug, e(g)) for g, slug, _ in groups)
     sections = ''.join(f'''
   <section class="group g-{slug}" id="group-{slug}" aria-labelledby="{slug}-h">
-    <h2 id="{slug}-h">{e(g)}</h2>{''.join(card(p, places(p['key']), live=True) for p in ps)}
+    <h2 id="{slug}-h">{e(g)}</h2>{''.join(card(p, places(p['key'])) for p in ps)}
   </section>''' for g, slug, ps in groups)
     sources = ''.join('<li><a href="%s">%s</a></li>' % (e(u), e(t)) for t, u in SOURCES)
     n = len(every)
@@ -657,19 +656,17 @@ def page():
 '''
 
 
-def main():
-    import listen  # listen.py loads the simulator, which the flasher's cards do not need
+def live():
+    """What docs/player.js needs to play the patches."""
+    return json.dumps({'peak': listen.PEAK, 'gain': listen.GAIN, 'patches': {p['key']: words(p['key']) for p in patches()}},
+                      separators=(',', ':')) + '\n'
 
+
+def main():
     text = page()  # an error here leaves the old page in place
     Path('docs/index.html').write_text(text)
-    live = {'peak': listen.PEAK, 'gain': listen.GAIN, 'patches': {p['key']: words(p['key']) for p in patches()}}
-    Path('docs/live.json').write_text(json.dumps(live, separators=(',', ':')) + '\n')
-    xs = listen.clip_samples('guitar')
-    with wave.open('docs/guitar.wav', 'wb') as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(listen.FS)
-        w.writeframes(struct.pack('<%dh' % len(xs), *(round(x / listen.PEAK * 32767) for x in xs)))
+    Path('docs/live.json').write_text(live())
+    Path('docs/guitar.wav').write_bytes(listen.wav([x / listen.PEAK for x in listen.clip_samples('guitar')]))
 
 
 if __name__ == '__main__':

@@ -7,8 +7,8 @@ patch by category, and each patch has a menu that puts it in a slot, so no
 patch has to be dragged up the page. On the chip shows the eight patches
 last flashed from this site, in Mode order. Every patch card carries a 1 to
 5 star rating and a notes box, saved to notes.json. git ignores notes.json,
-so the notes stay private. Every card also plays a clip through the patch at
-the knob settings chosen on it, rendered by tools/listen.py.
+so the notes stay private. Every card also plays its patch
+live with docs/player.js, on a clip from tools/listen.py.
 
 A rating stores a hash of the patch's code, without its comments. When the
 code changes, the hash no longer matches, and the site marks the rating as
@@ -32,6 +32,7 @@ import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, quote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -41,6 +42,7 @@ import listen
 PORT = 8737
 HOSTS = {'localhost:%d' % PORT, '127.0.0.1:%d' % PORT}
 CHIP = Path('build/chip.txt')
+SERVED = {'/guide.css': 'text/css', '/player.js': 'text/javascript', '/fv1.js': 'text/javascript'}  # from docs/
 NOTES = Path('notes.json')
 NOTE_MAX = 2000
 WRITING = threading.Lock()  # one flash or note save at a time
@@ -165,9 +167,7 @@ def page():
         for i in range(8))
     data = json.dumps({
         'patches': {p['key']: {'name': p['name'], 'kind': p['kind'],
-                               'card': guide.card(p, guide.places(p['key'])),
-                               'presets': [[n, guide.knob(r), guide.knob(t), guide.knob(a), guide.knob(m)]
-                                           for n, r, a, t, m in p['presets']]}
+                               'card': guide.card(p, guide.places(p['key']))}
                     for p in every},
         'clips': listen.clips(),
         # A patch that has left the catalogue since the flash shows as an empty slot.
@@ -178,7 +178,7 @@ def page():
         'code': {p['key']: guide.code_hash(p['key']) for p in every},
     }).replace('</', '<\\/')
     return (TEMPLATE.replace('{head}', guide.FONTS).replace('{slots}', slots)
-            .replace('{tiles}', tiles).replace('{data}', data))
+            .replace('{clip}', quote(next(iter(listen.clips())))).replace('{tiles}', tiles).replace('{data}', data))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -198,10 +198,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Host') not in HOSTS:
             return self.reply(403, 'text/plain', b'forbidden')
-        if self.path == '/':
+        url = urlsplit(self.path)
+        if url.path == '/':
             self.reply(200, 'text/html; charset=utf-8', page().encode())
-        elif self.path == '/guide.css':
-            self.reply(200, 'text/css', Path('docs/guide.css').read_bytes())
+        elif url.path in SERVED:
+            self.reply(200, SERVED[url.path], Path('docs' + url.path).read_bytes())
+        elif url.path == '/live.json':
+            self.reply(200, 'application/json', guide.live().encode())
+        elif url.path == '/clip' and (name := parse_qs(url.query).get('name', [''])[0]) in listen.clips():
+            try:
+                self.reply(200, 'audio/wav', listen.wav(listen.clip_samples(name)))
+            except ValueError as err:
+                self.reply(500, 'text/plain; charset=utf-8', str(err).encode())
         else:
             self.reply(404, 'text/plain', b'not found')
 
@@ -209,7 +217,7 @@ class Handler(BaseHTTPRequestHandler):
         # A JSON body needs a CORS preflight from any other origin, and this
         # server never answers one, so only its own page can post. The Host
         # check stops a rebound DNS name from posting as that page.
-        if (self.path not in ('/flash', '/notes', '/listen') or self.headers.get('Host') not in HOSTS
+        if (self.path not in ('/flash', '/notes') or self.headers.get('Host') not in HOSTS
                 or self.headers.get('Content-Type') != 'application/json'):
             return self.reply(403, 'text/plain', b'forbidden')
         try:
@@ -224,16 +232,6 @@ class Handler(BaseHTTPRequestHandler):
             with WRITING:
                 save_note(key, fields)
             return self.answer(True, 'Saved')
-        if self.path == '/listen':
-            key, clip, knobs = body.get('key'), body.get('clip'), body.get('knobs')
-            if (key not in known or clip not in listen.clips() or not isinstance(knobs, list) or len(knobs) != 4
-                    or not all(type(k) in (int, float) and 0 <= k <= 1 for k in knobs)):
-                return self.answer(False, 'The clip was not understood.')
-            try:
-                wav = listen.render(key, clip, *knobs)
-            except (ValueError, subprocess.CalledProcessError) as err:
-                return self.answer(False, str(err))
-            return self.reply(200, 'audio/wav', wav)
         keys = body.get('patches') if isinstance(body, dict) else None
         if not isinstance(keys, list) or len(keys) != 8 or not all(isinstance(k, str) and k in known for k in keys):
             return self.answer(False, 'Fill all eight slots first.')
@@ -287,7 +285,7 @@ button { font: inherit; color: inherit; }
 .clear, .close { position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 1.2rem; line-height: 1; cursor: pointer; }
 .clear:hover, .close:hover { background: var(--dial); color: var(--fg); }
 .slot:not(.filled) .clear { display: none; }
-.status { min-height: 1.5em; font-weight: 700; }
+#status { min-height: 1.5em; font-weight: 700; }
 .status.ok { color: var(--ink-1); }
 .status.err { color: var(--ink-7); }
 .log { margin: 0; padding: 10px 12px; border-radius: 6px; background: var(--face); border: 1px solid var(--line); font: 0.8rem/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -321,23 +319,16 @@ button { font: inherit; color: inherit; }
 .rating textarea { width: 100%; box-sizing: border-box; min-height: 3.4em; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: 0.95rem/1.45 var(--body); resize: vertical; }
 .rating textarea:focus-visible { outline: 3px solid var(--ink-5); outline-offset: 1px; }
 .saved { min-height: 1.1em; font: 0.72rem var(--mono); color: var(--muted); }
-.listen { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--face); }
-.listen-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.listen select { min-height: 36px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); color: var(--fg); font: 0.85rem var(--body); }
+.clip { max-width: 100%; min-height: 44px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--face); color: var(--fg); font: 0.9rem var(--body); }
+.clip:focus-visible { outline: 3px solid var(--ink-5); outline-offset: 2px; }
 .btn.small { min-height: 36px; padding: 4px 10px; font-size: 0.85rem; }
-.knobs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.knobs label { display: grid; gap: 2px; min-width: 0; font-size: 0.85rem; font-weight: 700; }
-.knobs input { width: 100%; accent-color: var(--fg); }
-.knobs output { font: 0.75rem var(--mono); color: var(--muted); }
-.listen audio { width: 100%; }
-.listen select:focus-visible, .knobs input:focus-visible { outline: 3px solid var(--ink-5); outline-offset: 2px; }
 @media (max-width: 820px) {
-  .modes, .knobs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .tabs [role="tab"] { font-size: 1.1rem; }
 }
 </style>
 </head>
-<body>
+<body data-clip="clip?name={clip}">
 <header class="hero">
   <p class="eyebrow">Mischief</p>
   <h1>Flasher</h1>
@@ -384,7 +375,9 @@ button { font: inherit; color: inherit; }
     <button class="close" type="button" aria-label="Close">&times;</button>
   </dialog>
 </main>
-<script>
+<script type="module">
+import { say, stop, useClip } from './player.js';
+
 const DATA = {data};
 const NOTES = DATA.notes;
 const TABS = ['flash', 'chip'];
@@ -436,101 +429,36 @@ function cardEl(key) {
   }
   const rating = ratingEl(key);
   card.querySelector('.head').after(rating);
-  rating.after(listenEl(key));
+  const hear = card.querySelector('.hear');
+  hear.querySelector('.play').after(clipMenu(card));
+  rating.after(hear);
   return card;
 }
 
-// A knob position from 0 to 1 as the clock hour it points at, 7:00 to 5:00.
-function clock(p) {
-  const h = 7 + 10 * p;
-  if (Math.abs(h - 12) < 0.01) return 'noon';
-  const hour = Math.floor(h);
-  return ((hour - 1) % 12 + 1) + ':' + String(Math.round((h - hour) * 60)).padStart(2, '0');
-}
-
-function stopAudio() { document.querySelectorAll('audio').forEach(a => a.pause()); }
-
-// Plays the chosen clip through the patch. The server renders it with the
-// simulator, which takes about as long as the clip. Mix is applied after the
-// patch, so a Mix change on the same settings plays at once.
-function listenEl(key) {
-  const box = document.createElement('div');
-  box.className = 'listen';
-  const head = document.createElement('span');
-  head.className = 'label';
-  head.textContent = 'Listen in the simulator';
-  const row = document.createElement('div');
-  row.className = 'listen-row';
+// The menu of clips on a card. Every card plays the same clip, so a choice on
+// one card shows on all of them.
+function clipMenu(card) {
   const menu = document.createElement('select');
-  menu.setAttribute('aria-label', 'Clip for ' + name(key));
+  menu.className = 'clip';
+  menu.setAttribute('aria-label', 'Clip');
   Object.entries(DATA.clips).forEach(([id, label]) => menu.add(new Option(label, id)));
   menu.value = clipChoice;
-  menu.addEventListener('change', () => { clipChoice = menu.value; });
-  row.append(menu);
-  const knobs = document.createElement('div');
-  knobs.className = 'knobs';
-  const inputs = ['Rate', 'X', 'Amount', 'Mix'].map(label => {
-    const wrap = document.createElement('label');
-    const input = document.createElement('input');
-    input.type = 'range';
-    input.min = 0;
-    input.max = 1;
-    input.step = 0.05;
-    const out = document.createElement('output');
-    input.addEventListener('input', () => { out.textContent = clock(Number(input.value)); });
-    wrap.append(label, input, out);
-    knobs.append(wrap);
-    return input;
-  });
-  function set(values) {
-    inputs.forEach((input, i) => { input.value = values[i]; input.dispatchEvent(new Event('input')); });
-  }
-  DATA.patches[key].presets.forEach(([label, ...values]) => {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'btn small';
-    b.textContent = label;
-    b.addEventListener('click', () => set(values));
-    row.append(b);
-  });
-  set(DATA.patches[key].presets[0].slice(1));
-  const play = document.createElement('button');
-  play.type = 'button';
-  play.className = 'btn primary small';
-  play.textContent = 'Play';
-  const msg = document.createElement('span');
-  msg.className = 'saved';
-  msg.setAttribute('aria-live', 'polite');
-  const audio = document.createElement('audio');
-  audio.controls = true;
-  audio.hidden = true;
-  play.addEventListener('click', async () => {
-    play.disabled = true;
-    msg.textContent = 'Rendering. This takes about as long as the clip.';
+  menu.addEventListener('change', async () => {
+    const before = clipChoice;
+    const picked = clipChoice = menu.value;
+    const showChoice = () => document.querySelectorAll('.clip').forEach(m => { m.value = clipChoice; });
+    showChoice();
+    say(card, '');
     try {
-      const r = await fetch('/listen', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key, clip: menu.value, knobs: inputs.map(i => Number(i.value)) }) });
-      if (r.headers.get('Content-Type') === 'audio/wav') {
-        const wav = await r.blob();
-        if (!box.offsetParent) return;  // the card was closed during the render
-        if (audio.src) URL.revokeObjectURL(audio.src);
-        audio.src = URL.createObjectURL(wav);
-        audio.hidden = false;
-        stopAudio();
-        audio.play();
-        msg.textContent = '';
-      } else {
-        msg.textContent = (await r.json()).message;
-      }
+      await useClip('clip?name=' + encodeURIComponent(picked));
     } catch (err) {
-      msg.textContent = 'The flasher is not running. Start it again with make gui.';
+      if (clipChoice !== picked) return;
+      clipChoice = before;
+      showChoice();
+      say(card, 'Could not play ' + DATA.clips[picked] + '.');
     }
-    play.disabled = false;
   });
-  const go = document.createElement('div');
-  go.className = 'listen-row';
-  go.append(play, msg);
-  box.append(head, row, knobs, go, audio);
-  return box;
+  return menu;
 }
 
 function ratingEl(key) {
@@ -612,12 +540,9 @@ function save(key, delay, fields) {
   }, delay);
 }
 
-// Frees the clips of the cards in el, which are about to be replaced.
-function dropClips(el) { el.querySelectorAll('audio[src]').forEach(a => URL.revokeObjectURL(a.src)); }
-
 function showTab(tab) {
   if (!TABS.includes(tab)) tab = 'flash';
-  stopAudio();
+  stop();
   TABS.forEach(t => {
     document.getElementById(t).hidden = t !== tab;
     document.getElementById('tab-' + t).setAttribute('aria-selected', String(t === tab));
@@ -628,7 +553,6 @@ function showTab(tab) {
       ? 'The eight patches last flashed from this site, in Mode order.'
       : 'Nothing has been flashed from this site yet.';
     const cards = document.getElementById('chip-cards');
-    dropClips(cards);
     cards.replaceChildren(...keys.map(cardEl));
   }
   history.replaceState(null, '', '#' + tab);
@@ -636,8 +560,7 @@ function showTab(tab) {
 
 // A patch's card opens over the page, so a long card scrolls on its own.
 function show(key) {
-  stopAudio();
-  dropClips(sheet);
+  stop();
   sheet.replaceChildren(closeBtn, cardEl(key));
   sheet.showModal();
   sheet.scrollTop = 0;
@@ -769,7 +692,7 @@ library.addEventListener('drop', e => {
 });
 
 closeBtn.addEventListener('click', () => sheet.close());
-sheet.addEventListener('close', stopAudio);
+sheet.addEventListener('close', stop);
 sheet.addEventListener('click', e => { if (e.target === sheet) sheet.close(); });
 
 document.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {

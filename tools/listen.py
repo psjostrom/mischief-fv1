@@ -1,8 +1,8 @@
 """Play a patch on a guitar or synth clip before it goes on the chip.
 
 Each chip swap costs a listening session, so a patch should be heard first.
-This file runs a clip through the machine code in tools/fv1sim.py and
-returns a WAV. fv1sim.py does not match the chip for every pattern, so a
+This file holds the clips, and runs one through the machine code in
+tools/fv1sim.py from a terminal. fv1sim.py does not match the chip for every pattern, so a
 patch that sounds right here can still fail on the pedal.
 
 Two clips are built in code: a Karplus-Strong guitar phrase and a saw-synth
@@ -11,13 +11,14 @@ into 16-bit mono at the FV-1's 32768 Hz, and only its first MAX_SECONDS are
 played. Every clip is scaled to the level a guitar reaches the Arachnid's
 FV-1 at, and dry and wet get the same playback gain.
 
-The flasher site plays these. From a terminal:
+The flasher plays these clips live with docs/fv1.js. From a terminal:
 python3 tools/listen.py julia guitar [rate x amount [mix]], with each knob
 from 0 to 1 in the pedal's order. It writes build/listen.wav.
 """
 import functools
 import io
 import random
+import struct
 import subprocess
 import sys
 import tempfile
@@ -29,7 +30,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import fv1sim
 
 FS = 32768
-MAX_SECONDS = 10
+MAX_SECONDS = 60
 PEAK = 10 ** (-15 / 20)  # a guitar through the pedalboard peaks near -15 dBFS at the Arachnid's FV-1
 GAIN = 10 ** (9 / 20)  # dry and wet alike, so the dry peak plays at -6 dBFS
 SAMPLES = ROOT / 'samples'
@@ -114,32 +115,24 @@ def clip_samples(name):
     return clip(name, 0 if name in BUILT_IN else (SAMPLES / name).stat().st_mtime)
 
 
-# ponytail: the pure-Python simulator renders about 1 s of audio per second.
-# Port fv1sim.run to C or numba if the wait gets in the way.
-@functools.lru_cache(maxsize=8)
-def wet(patch, mtime, xs, rate, x_knob, amount):
-    prog = fv1sim.load(str(ROOT / 'patches' / ('%s.asm' % patch)))
-    out, _ = fv1sim.run(prog, (rate, amount, x_knob), xs)
-    return tuple(out)
-
-
-def render(patch, name, rate, x_knob, amount, mix):
-    """A 16-bit WAV of the clip through the patch. mix 0 is dry and 1 is wet,
-    a linear crossfade like the Arachnid's Mix knob."""
-    asm = ROOT / 'patches' / ('%s.asm' % patch)
-    xs = clip_samples(name)
-    ys = wet(patch, asm.stat().st_mtime, xs, rate, x_knob, amount)
-    pcm = bytearray()
-    for x, y in zip(xs, ys):
-        v = max(-1.0, min(1.0, GAIN * ((1 - mix) * x + mix * y)))
-        pcm += int(v * 32767).to_bytes(2, 'little', signed=True)
+def wav(xs):
+    """A 16-bit WAV of samples from -1 to 1."""
     buf = io.BytesIO()
     with wave.open(buf, 'wb') as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(FS)
-        w.writeframes(bytes(pcm))
+        w.writeframes(struct.pack('<%dh' % len(xs), *(round(x * 32767) for x in xs)))
     return buf.getvalue()
+
+
+def render(patch, name, rate, x_knob, amount, mix):
+    """A WAV of the clip through the patch. mix 0 is dry and 1 is wet, a linear
+    crossfade like the Arachnid's Mix knob."""
+    xs = clip_samples(name)
+    prog = fv1sim.load(str(ROOT / 'patches' / ('%s.asm' % patch)))
+    ys, _ = fv1sim.run(prog, (rate, amount, x_knob), xs)
+    return wav([max(-1.0, min(1.0, GAIN * ((1 - mix) * x + mix * y))) for x, y in zip(xs, ys)])
 
 
 if __name__ == '__main__':
