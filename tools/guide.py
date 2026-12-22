@@ -3,8 +3,8 @@
 Every knob value on the page is computed from the `equ` constants at the top
 of each patch, with the same formulas the patch uses. Hand-copied numbers
 drift every time a range changes, so the page is generated instead. The
-flasher site shows the same cards. live.json and guitar.wav hold what
-docs/player.js plays: the patches' machine code and the guitar clip.
+flasher site shows the same cards. live.json holds the patches'
+machine code, which docs/player.js plays.
 
 Run it with `make docs`.
 """
@@ -16,8 +16,9 @@ import re
 import struct
 import subprocess
 import tempfile
-import wave
 from pathlib import Path
+
+import listen
 
 FS = 32768
 EXP = lambda x: 2.0 ** (16 * x)  # the FV-1's EXP scale
@@ -78,7 +79,9 @@ def code_hash(key):
 def words(key):
     """The patch's machine code, 128 numbers."""
     with tempfile.NamedTemporaryFile(suffix='.bin') as f:
-        subprocess.run(['asfv1', '-q', '-b', 'patches/%s.asm' % key, f.name], check=True)
+        r = subprocess.run(['asfv1', '-q', '-b', 'patches/%s.asm' % key, f.name], capture_output=True, text=True)
+        if r.returncode:
+            raise ValueError('patches/%s.asm does not assemble: %s' % (key, (r.stderr + r.stdout).strip()))
         return list(struct.unpack('>128I', f.read()))
 
 
@@ -499,9 +502,9 @@ def dial(h):
     return '<span class="dial" style="--a:%gdeg" aria-hidden="true"></span>' % ((h - 12) * 30)
 
 
-def card(pt, places=(), live=False):
+def card(pt, places=()):
     """One patch as an <article>. places lists (bank title, Mode) for each bank that holds it.
-    live adds the controls that docs/player.js plays the patch with."""
+    docs/player.js plays the patch with the card's controls."""
     e = html.escape
     # The pedal's order is Control 1 Rate, Control 2 X, Control 3 Amount.
     rate, amount, x = pt['knobs']
@@ -522,15 +525,13 @@ def card(pt, places=(), live=False):
     bench = '\n        <p class="bench"><span>Modelled on</span> %s</p>' % e(pt['bench']) if pt['bench'] else ''
     tags = '\n        <div class="tags">%s</div>' % tags if tags else ''
     issue = '\n      <p class="issue"><b>Known issue</b> %s</p>' % e(pt['issue']) if 'issue' in pt else ''
-    hear = ''
-    if live:
-        sets = settings(pt)
-        buttons = ''.join('<button class="set" type="button" aria-pressed="%s" data-knobs="%s">%s</button>'
-                          % (str(n == 'Noon').lower(), ' '.join('%g' % k for k in ks), e(n)) for n, ks in sets)
-        turns = ''.join('<label>%s<input type="range" min="0" max="1" step="0.01" value="%g" autocomplete="off"><output>%s</output></label>'
-                        % (n, k, clock(7 + 10 * k)) for n, k in zip(('Rate', 'X', 'Amount', 'Mix'), dict(sets)['Noon']))
-        hear = ('\n      <div class="hear" role="group" aria-label="Listen to %s"><button class="play" type="button">Play</button>'
-                '<div class="turn">%s</div><div class="sets">%s</div></div>' % (e(pt['name']), turns, buttons))
+    sets = settings(pt)
+    buttons = ''.join('<button class="set" type="button" aria-pressed="%s" data-knobs="%s">%s</button>'
+                      % (str(n == 'Noon').lower(), ' '.join('%g' % k for k in ks), e(n)) for n, ks in sets)
+    turns = ''.join('<label>%s<input type="range" min="0" max="1" step="0.01" value="%g" autocomplete="off"><output>%s</output></label>'
+                    % (n, k, clock(7 + 10 * k)) for n, k in zip(('Rate', 'X', 'Amount', 'Mix'), dict(sets)['Noon']))
+    hear = ('\n      <div class="hear" role="group" aria-label="Listen to %s"><button class="play" type="button">Play</button>'
+            '<div class="turn">%s</div><div class="sets">%s</div></div>' % (e(pt['name']), turns, buttons))
     return f'''
     <article class="patch g-{SLUG[pt['group']]}" id="{e(pt['key'])}">
       <header class="head">
@@ -553,6 +554,9 @@ FONTS = '''<link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&family=Big+Shoulders+Display:wght@700;800&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <link rel="stylesheet" href="guide.css">
 '''
+
+# docs/player.js scales each clip to the peak and plays it with the gain.
+LEVELS = 'data-peak="%r" data-gain="%r"' % (listen.PEAK, listen.GAIN)
 
 SOURCES = (
     ('Dytronics Tri-Stereo Chorus manual (Universal Audio)', 'https://media.uaudio.com/support/manuals/dd/Dytronics%20Tri-Stereo%20Chorus%20Manual.pdf'),
@@ -600,7 +604,7 @@ def page():
     nav = ''.join('<a href="#group-%s">%s</a>' % (slug, e(g)) for g, slug, _ in groups)
     sections = ''.join(f'''
   <section class="group g-{slug}" id="group-{slug}" aria-labelledby="{slug}-h">
-    <h2 id="{slug}-h">{e(g)}</h2>{''.join(card(p, places(p['key']), live=True) for p in ps)}
+    <h2 id="{slug}-h">{e(g)}</h2>{''.join(card(p, places(p['key'])) for p in ps)}
   </section>''' for g, slug, ps in groups)
     sources = ''.join('<li><a href="%s">%s</a></li>' % (e(u), e(t)) for t, u in SOURCES)
     n = len(every)
@@ -620,7 +624,7 @@ def page():
 <meta property="og:image:alt" content="The Mischief catalogue">
 <meta name="twitter:card" content="summary_large_image">
 {FONTS}</head>
-<body>
+<body {LEVELS}>
 <header class="hero">
   <p class="eyebrow">PedalPCB Arachnid · Spin FV-1</p>
   <h1>Mischief</h1>
@@ -639,7 +643,7 @@ def page():
     <h2 id="patches-h">All patches</h2>
     <p class="hint">Each card shows what Control 1 to 3 set, with the value at 7:00, noon and 5:00, and three settings to start from.</p>
     <p class="hint">Press Play on a card and turn its knobs while it sounds. The buttons under the knobs are the card's presets. Your browser runs the patch's own machine code in a simulator of the FV-1. The simulator was checked against recordings of a real Arachnid, but the pedal can still sound different.</p>
-    <p class="hint">The guitar is synthesized. To hear the patches on your own playing, pick a recording of a dry guitar. Its first minute plays in a loop, and the file stays on your device.</p>
+    <p class="hint">The guitar is a real one, recorded through a compressor and an amp modeller. To hear the patches on your own playing, pick a recording of a dry guitar. Its first minute plays in a loop, and the file stays on your device.</p>
     <p class="own"><label for="own">Your recording</label> <input id="own" type="file" accept="audio/*"> <span id="own-status" role="status"></span></p>
     <div class="index">{index}</div>
   </section>
@@ -657,19 +661,15 @@ def page():
 '''
 
 
-def main():
-    import listen  # listen.py loads the simulator, which the flasher's cards do not need
+def live(keys):
+    """The machine code that docs/player.js plays, by patch."""
+    return json.dumps({k: words(k) for k in keys}, separators=(',', ':')) + '\n'
 
+
+def main():
     text = page()  # an error here leaves the old page in place
     Path('docs/index.html').write_text(text)
-    live = {'peak': listen.PEAK, 'gain': listen.GAIN, 'patches': {p['key']: words(p['key']) for p in patches()}}
-    Path('docs/live.json').write_text(json.dumps(live, separators=(',', ':')) + '\n')
-    xs = listen.clip_samples('guitar')
-    with wave.open('docs/guitar.wav', 'wb') as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(listen.FS)
-        w.writeframes(struct.pack('<%dh' % len(xs), *(round(x / listen.PEAK * 32767) for x in xs)))
+    Path('docs/live.json').write_text(live(p['key'] for p in patches()))
 
 
 if __name__ == '__main__':

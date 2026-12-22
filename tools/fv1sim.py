@@ -1052,9 +1052,9 @@ def check_splinter(prog):
 
 
 def phrase():
-    """The Listen guitar: Karplus-Strong strings, 14 picks in 8 s, peaking at -15 dBFS."""
+    """Karplus-Strong strings, 14 picks in 8 s, peaking at -15 dBFS."""
     import listen
-    return list(listen.clip_samples('guitar'))
+    return listen.phrase()
 
 
 PICKS = (0.0, 0.22, 0.44, 0.66, 0.88, 1.10, 1.32, 1.54, 2.06, 2.36, 2.66, 3.26, 3.56, 4.61)
