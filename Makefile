@@ -18,9 +18,7 @@ $(IMAGE): banks/$(BANK).txt $(PATCHES:%=patches/%.asm)
 check:
 	python3 tools/fv1sim.py
 
-# The cards name their clips by a hash of the patch, so render the clips too.
 docs:
-	python3 tools/clips.py
 	python3 tools/guide.py
 
 gui:

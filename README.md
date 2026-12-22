@@ -4,13 +4,13 @@
 
 **[Listen to every patch in your browser](https://psjostrom.github.io/mischief-fv1/)** · [Download the banks](https://github.com/psjostrom/mischief-fv1/releases/latest) · [Flash them](#flashing)
 
-[![A patch card in the catalogue, with a Listen button for each setting](docs/img/catalogue.png)](https://psjostrom.github.io/mischief-fv1/)
+[![A patch card in the catalogue, with a Play button and four knobs to turn](docs/img/catalogue.png)](https://psjostrom.github.io/mischief-fv1/)
 
 ## Why
 
 The FV-1 is a chip for reverb, delay and modulation that sits in many guitar pedals. The usual way to put your own patches on it is a Windows program that builds them, another program that flashes them, and manual steps in between. You hear a patch for the first time when the chip is back in the pedal.
 
-Here you listen first. Then you drag eight patches into the slots and press Flash chip. The flasher builds the image, writes the chip and verifies it.
+Here you listen first. The site runs each patch in your browser, on a guitar clip or your own recording, and you turn the knobs while it plays. Then you drag eight patches into the slots and press Flash chip. The flasher builds the image, writes the chip and verifies it.
 
 ![The flasher, with the Glitch bank in the Mode slots](docs/img/flasher.png)
 
@@ -112,6 +112,8 @@ ln -s ~/backup/mischief-notes.json notes.json
 
 Each card in the flasher can play a clip through the patch in the simulator, at a preset or at knob settings you choose. Two clips are built in: a Karplus-Strong guitar phrase and a saw-synth pad. Put your own clips, such as a DI guitar recording, in `samples/`, which git ignores. Any format `afconvert` reads works, and the first 10 s play. Every clip is scaled to peak at -15 dBFS, the level a guitar through a pedalboard reaches the FV-1 at. The simulator renders about one second of audio per second.
 
+The site plays the patches live. It runs the same machine code in `docs/fv1.js`, a JavaScript version of `tools/fv1sim.py`. `tools/check_web.py` checks that the two give the same samples, and it needs Node.
+
 From a terminal, `python3 tools/listen.py parting guitar 0.5 0.6 0.5 1` writes `build/listen.wav`. The knobs are Rate, X, Amount and Mix, from 0 to 1.
 
 ## Writing a patch
@@ -119,7 +121,7 @@ From a terminal, `python3 tools/listen.py parting guitar 0.5 0.6 0.5 1` writes `
 1. Write `patches/name.asm`. Its header comment states the idea, lists the controls with their ranges, and explains the code. Each range is an `equ` at the top of the file. Set the wet level so that switching Mix between fully dry and fully wet, with Amount at zero, keeps the same loudness. Julia Sine is the reference, and other patches' `WET_GAIN` comments compare with it. Do not judge a level at Mix noon, where wet and dry cancel at some frequencies.
 2. Add an entry to `patches()` in `tools/guide.py` with its group, knob rows and three presets, and add its key to `ORDER`. The catalogue and the flasher read that entry, and compute every knob value from the patch's `equ` constants. When the patch misbehaves on the pedal, give it an `issue` that says how, and the card shows it under Known issue.
 3. Add a check to `CHECKS` in `tools/fv1sim.py`, and run it with `python3 tools/fv1sim.py name`. `fv1sim.py` runs the assembled machine code with the FV-1's fixed-point rules, because a wrong sign or scale is otherwise only audible after a chip swap.
-4. Run `make check` for every patch, and `make docs` to render the new clips and rebuild the catalogue in `docs/`.
+4. Run `make check` for every patch, and `make docs` to rebuild the catalogue in `docs/`. When you change what an instruction does in `tools/fv1sim.py`, change `docs/fv1.js` too and run `python3 tools/check_web.py`.
 
 A patch that passes the simulator can still fail on the chip. `AGENTS.md` names a pattern that did.
 
