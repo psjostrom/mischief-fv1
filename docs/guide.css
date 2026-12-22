@@ -117,6 +117,14 @@ code { font: 0.88em var(--mono); }
 .issue { font-size: 0.95rem; padding: 10px 12px; border-left: 3px solid var(--warn); border-radius: 4px; background: color-mix(in srgb, var(--warn) 10%, var(--face)); }
 .issue b { color: var(--warn); margin-right: 4px; }
 
+.hear { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.play { min-height: 44px; padding: 6px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); font: 700 0.9rem var(--body); cursor: pointer; }
+.play::before { content: ""; display: inline-block; width: 9px; height: 10px; margin-right: 8px; background: var(--ink); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.play:hover { border-color: var(--ink); }
+.play[aria-pressed="true"] { border-color: var(--ink); background: color-mix(in srgb, var(--ink) 16%, var(--face)); }
+.play[aria-pressed="true"]::before { clip-path: none; }
+.play:focus-visible { outline: 3px solid var(--ink-5); outline-offset: 2px; }
+
 .table-wrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 .ranges { table-layout: fixed; }

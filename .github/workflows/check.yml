@@ -1,0 +1,36 @@
+# Runs every patch through its simulator check, builds both banks, and checks
+# that docs/ matches the patches. The simulator is slow, so four jobs share the
+# patches.
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  patches:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: pipx install asfv1==1.2.7
+      - run: ls patches | sed 's/\.asm//' | awk 'NR % 4 == ${{ matrix.part }}' | xargs -P 4 -I{} python3 tools/fv1sim.py {}
+
+  site:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: pipx install asfv1==1.2.7
+      - run: make build/bank.bin BANK=glitch && make build/bank.bin BANK=modulation
+      - name: The catalogue matches the patches
+        run: python3 tools/guide.py && git diff --exit-code docs/index.html
+      - name: Every clip that a card plays is in docs/audio
+        run: |
+          grep -o 'audio/[a-z0-9-]*\.m4a' docs/index.html | sort -u | sed 's|^|docs/|' | xargs ls > /dev/null

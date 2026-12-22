@@ -7,6 +7,7 @@ flasher site shows the same cards.
 
 Run it with `make docs`.
 """
+import hashlib
 import html
 import math
 import re
@@ -15,6 +16,7 @@ from pathlib import Path
 FS = 32768
 EXP = lambda x: 2.0 ** (16 * x)  # the FV-1's EXP scale
 REPO = 'https://github.com/psjostrom/mischief-fv1'
+SITE = 'https://psjostrom.github.io/mischief-fv1/'
 
 # The categories, in catalogue order. Every patch names one of them as its
 # group. The slug names the group's section and its accent colour.
@@ -59,6 +61,27 @@ def consts(name):
         except (NameError, SyntaxError):
             pass  # register names such as REG0
     return values
+
+
+def code_hash(key):
+    """A hash of the patch's code, so a change to a comment changes nothing."""
+    lines = (line.split(';')[0].strip() for line in open('patches/%s.asm' % key))
+    return hashlib.sha1('\n'.join(line for line in lines if line).encode()).hexdigest()[:12]
+
+
+def site_clips(pt):
+    """The clips on the patch's card in the catalogue, as (label, file name, (Rate, X, Amount, Mix)).
+
+    The file name holds a hash of the patch's code and the knob settings, so a
+    card never plays a clip of older code. tools/clips.py renders the files.
+    Mix is fully wet in the noon clip of a patch whose Mix line asks for it.
+    """
+    wet = 1.0 if pt['mix'].startswith('fully wet') else 0.5
+    settings = [('Noon', (0.5, 0.5, 0.5, wet))]
+    settings += [(n, (knob(r), knob(x), knob(a), knob(m))) for n, r, a, x, m in pt['presets']]
+    code = code_hash(pt['key'])
+    return [(n, '%s-%s.m4a' % (pt['key'], hashlib.sha1(repr((code, k)).encode()).hexdigest()[:10]), k)
+            for n, k in settings]
 
 
 def hz(f):
@@ -468,8 +491,9 @@ def dial(h):
     return '<span class="dial" style="--a:%gdeg" aria-hidden="true"></span>' % ((h - 12) * 30)
 
 
-def card(pt, places=()):
-    """One patch as an <article>. places lists (bank title, Mode) for each bank that holds it."""
+def card(pt, places=(), clips=()):
+    """One patch as an <article>. places lists (bank title, Mode) for each bank that holds it.
+    clips lists (label, file name) for each clip the card plays."""
     e = html.escape
     # The pedal's order is Control 1 Rate, Control 2 X, Control 3 Amount.
     rate, amount, x = pt['knobs']
@@ -490,13 +514,16 @@ def card(pt, places=()):
     bench = '\n        <p class="bench"><span>Modelled on</span> %s</p>' % e(pt['bench']) if pt['bench'] else ''
     tags = '\n        <div class="tags">%s</div>' % tags if tags else ''
     issue = '\n      <p class="issue"><b>Known issue</b> %s</p>' % e(pt['issue']) if 'issue' in pt else ''
+    plays = ''.join('<button class="play" type="button" aria-pressed="false" data-src="audio/%s">%s</button>'
+                    % (e(f), e(n)) for n, f in clips)
+    plays = '\n      <div class="hear" role="group" aria-label="Listen to %s"><h4>Listen</h4>%s</div>' % (e(pt['name']), plays) if plays else ''
     return f'''
     <article class="patch g-{SLUG[pt['group']]}" id="{e(pt['key'])}">
       <header class="head">
         <h3>{e(pt['name'])}</h3>
         <p class="kind">{e(pt['kind'])}</p>{bench}{tags}
       </header>
-      <p class="what">{e(pt['what'])}</p>{issue}
+      <p class="what">{e(pt['what'])}</p>{plays}{issue}
       <p class="mix"><b>Mix</b> {e(sentence(pt['mix']))}</p>
       <div class="table-wrap"><table class="ranges">
         <thead><tr><th scope="col">Knob</th><th scope="col">7:00</th><th scope="col">Noon</th><th scope="col">5:00</th></tr></thead>
@@ -530,6 +557,34 @@ SOURCES = (
 )
 
 
+# One player for the whole page, so a new clip stops the one before it. The
+# buttons follow the audio element, because a media key or a phone call can
+# also pause it.
+PLAYER = '''<script>
+const audio = new Audio();
+let current = null;
+const failed = document.createElement('span');
+failed.setAttribute('role', 'status');
+failed.textContent = 'Could not play the clip. Try again.';
+function sync() {
+  document.querySelectorAll('.play[aria-pressed="true"]').forEach(b => b.setAttribute('aria-pressed', 'false'));
+  if (current && !audio.paused && !audio.error) current.setAttribute('aria-pressed', 'true');
+}
+for (const type of ['play', 'pause', 'ended', 'error']) audio.addEventListener(type, sync);
+audio.addEventListener('error', () => current.parentElement.append(failed));
+document.addEventListener('click', event => {
+  const button = event.target.closest('.play');
+  if (!button) return;
+  failed.remove();
+  if (button === current && !audio.paused && !audio.error) { audio.pause(); return; }
+  current = button;
+  audio.src = button.dataset.src;
+  audio.play().catch(sync);  // the error event reports a clip that does not load
+});
+</script>
+'''
+
+
 def places(key):
     return [(title, keys.index(key) + 1) for _, title, _, keys in banks() if key in keys]
 
@@ -559,7 +614,7 @@ def page():
     nav = ''.join('<a href="#group-%s">%s</a>' % (slug, e(g)) for g, slug, _ in groups)
     sections = ''.join(f'''
   <section class="group g-{slug}" id="group-{slug}" aria-labelledby="{slug}-h">
-    <h2 id="{slug}-h">{e(g)}</h2>{''.join(card(p, places(p['key'])) for p in ps)}
+    <h2 id="{slug}-h">{e(g)}</h2>{''.join(card(p, places(p['key']), [('Dry guitar', 'dry.m4a')] + [c[:2] for c in site_clips(p)]) for p in ps)}
   </section>''' for g, slug, ps in groups)
     sources = ''.join('<li><a href="%s">%s</a></li>' % (e(u), e(t)) for t, u in SOURCES)
     n = len(every)
@@ -569,13 +624,21 @@ def page():
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Mischief · FV-1 programs for the PedalPCB Arachnid</title>
-<meta name="description" content="{n} open-source Spin FV-1 programs for the PedalPCB Arachnid: glitch, grain clouds, freezes, chorus, phasers and tremolo.">
+<meta name="description" content="{n} open-source Spin FV-1 programs for the PedalPCB Arachnid: glitch, grain clouds, freezes, chorus, phasers and tremolo. Listen to every one in the browser.">
+<link rel="canonical" href="{SITE}">
+<meta property="og:type" content="website">
+<meta property="og:url" content="{SITE}">
+<meta property="og:title" content="Mischief: {n} glitch and modulation programs for the Spin FV-1">
+<meta property="og:description" content="Listen to every patch in the browser, then flash eight of them to your pedal from a Mac.">
+<meta property="og:image" content="{SITE}img/social.png">
+<meta property="og:image:alt" content="The Mischief catalogue">
+<meta name="twitter:card" content="summary_large_image">
 {FONTS}</head>
 <body>
 <header class="hero">
   <p class="eyebrow">PedalPCB Arachnid · Spin FV-1</p>
   <h1>Mischief</h1>
-  <p class="lede">{n} programs for the Arachnid's FV-1: glitch, grain clouds, freezes, chorus, phasers and tremolo. The Arachnid holds eight at a time, one per Mode position. Flash one of the two banks, or pick your own eight.</p>
+  <p class="lede">{n} programs for the Arachnid's FV-1: glitch, grain clouds, freezes, chorus, phasers and tremolo. The Arachnid holds eight at a time, one per Mode position. Listen to each one here, then flash one of the two banks or pick your own eight.</p>
   <p class="links"><a class="button" href="{REPO}">Source and flashing guide</a></p>
 </header>
 <nav class="jump" aria-label="Sections"><a href="#banks">Banks</a>{nav}</nav>
@@ -589,6 +652,7 @@ def page():
   <section id="patches" aria-labelledby="patches-h">
     <h2 id="patches-h">All patches</h2>
     <p class="hint">Each card shows what Control 1 to 3 set, with the value at 7:00, noon and 5:00, and three settings to start from.</p>
+    <p class="hint">Press a button under Listen to hear a card's patch. Noon has Rate, X and Amount at noon, and the other buttons are the card's presets. The clips are a synthesized guitar played through a simulator of the FV-1, so the pedal can sound different.</p>
     <div class="index">{index}</div>
   </section>
 {sections}
@@ -599,7 +663,7 @@ def page():
   <ul>{sources}</ul>
   <p>Mischief is on <a href="{REPO}">GitHub</a>. This page is generated from the patch files by <code>tools/guide.py</code>.</p>
 </footer>
-</body>
+{PLAYER}</body>
 </html>
 '''
 
