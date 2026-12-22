@@ -21,7 +21,6 @@ is saved to build/chip.txt, which git ignores.
 
 Run it with `make gui`. It listens on localhost only.
 """
-import hashlib
 import html
 import json
 import os
@@ -78,7 +77,7 @@ def read_eeprom(path):
 
 def flash(keys):
     """Flash the patches. Returns the log and the hash of each patch's flashed code."""
-    flashed = {k: code_hash(k) for k in keys}
+    flashed = {k: guide.code_hash(k) for k in keys}
     with tempfile.TemporaryDirectory() as tmp:
         # make in a terminal can rebuild build/bank.bin at any time, so each
         # flash builds an image of its own.
@@ -122,12 +121,6 @@ def read_notes():
         return json.loads(NOTES.read_text())
     except FileNotFoundError:
         return {}
-
-
-def code_hash(key):
-    """A hash of the patch's code, so a change to a comment changes nothing."""
-    lines = (line.split(';')[0].strip() for line in open('patches/%s.asm' % key))
-    return hashlib.sha1('\n'.join(line for line in lines if line).encode()).hexdigest()[:12]
 
 
 def save_note(key, fields):
@@ -182,7 +175,7 @@ def page():
         'flashed': dict(read_chip()),
         'banks': [[title, keys] for _, title, _, keys in guide.banks()],
         'notes': read_notes(),
-        'code': {p['key']: code_hash(p['key']) for p in every},
+        'code': {p['key']: guide.code_hash(p['key']) for p in every},
     }).replace('</', '<\\/')
     return (TEMPLATE.replace('{head}', guide.FONTS).replace('{slots}', slots)
             .replace('{tiles}', tiles).replace('{data}', data))
