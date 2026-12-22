@@ -639,7 +639,7 @@ def page():
     <h2 id="patches-h">All patches</h2>
     <p class="hint">Each card shows what Control 1 to 3 set, with the value at 7:00, noon and 5:00, and three settings to start from.</p>
     <p class="hint">Press Play on a card and turn its knobs while it sounds. The buttons under the knobs are the card's presets. Your browser runs the patch's own machine code in a simulator of the FV-1. The simulator was checked against recordings of a real Arachnid, but the pedal can still sound different.</p>
-    <p class="hint">The guitar is synthesized. To hear the patches on your own playing, pick a recording of a dry guitar. The file stays on your device.</p>
+    <p class="hint">The guitar is synthesized. To hear the patches on your own playing, pick a recording of a dry guitar. Its first minute plays in a loop, and the file stays on your device.</p>
     <p class="own"><label for="own">Your recording</label> <input id="own" type="file" accept="audio/*"> <span id="own-status" role="status"></span></p>
     <div class="index">{index}</div>
   </section>

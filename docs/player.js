@@ -1,6 +1,9 @@
 // The Listen controls on the cards. One FV-1 plays for the whole page, so a
 // new patch stops the one before it.
 
+const SECONDS = 60;        // how much of a recording plays
+const MAX_BYTES = 20e6;    // the browser decodes the whole file, which a phone has no memory for when it is long
+
 let ctx, node, live;       // made at the first Play, because a browser allows sound only after a tap
 let card = null;           // the card that plays
 const status = document.createElement('p');
@@ -38,13 +41,16 @@ function say(c, text) {
 }
 
 // Every clip is mixed to mono and scaled to the level a guitar has at the FV-1.
-async function load(bytes) {
+async function decode(bytes) {
   const audio = await ctx.decodeAudioData(bytes);
-  const clip = new Float32Array(audio.length);
-  for (let ch = 0; ch < audio.numberOfChannels; ch++) audio.getChannelData(ch).forEach((v, i) => { clip[i] += v; });
+  const clip = new Float32Array(Math.min(audio.length, SECONDS * audio.sampleRate));
+  for (let ch = 0; ch < audio.numberOfChannels; ch++) {
+    const channel = audio.getChannelData(ch);
+    for (let i = 0; i < clip.length; i++) clip[i] += channel[i];
+  }
   const peak = clip.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
   if (!peak) throw new Error('the clip is silent');
-  node.port.postMessage({ clip: clip.map(v => v * live.peak / peak) });
+  return clip.map(v => v * live.peak / peak);
 }
 
 async function get(url) {
@@ -68,7 +74,7 @@ function start() {
     live = json;
     node = new AudioWorkletNode(ctx, 'fv1', { numberOfInputs: 0, outputChannelCount: [1] });
     node.port.postMessage({ gain: live.gain });
-    await load(guitar);
+    node.port.postMessage({ clip: await decode(guitar) });
     node.connect(ctx.destination);
   })().catch(err => { ready = null; throw err; });
   return ready;
@@ -91,6 +97,7 @@ async function play(c) {
 
 function stop() {
   card = null;
+  node?.port.postMessage({ stop: true });
   ctx.suspend();
   sync();
 }
@@ -118,15 +125,21 @@ document.addEventListener('input', ({ target }) => {
 const file = document.getElementById('own');
 const note = document.getElementById('own-status');
 file.addEventListener('change', async () => {
-  if (!file.files.length) return;
+  const picked = file.files[0];
+  if (!picked) return;
+  if (picked.size > MAX_BYTES) {
+    note.textContent = 'That file is too big. Pick one under 20 MB.';
+    return;
+  }
   note.textContent = 'Loading.';
   try {
-    const bytes = await file.files[0].arrayBuffer();
     await start();
-    await load(bytes);
-    note.textContent = 'Every patch now plays ' + file.files[0].name + '.';
+    const clip = await decode(await picked.arrayBuffer());
+    if (file.files[0] !== picked) return;  // a newer pick replaces this one
+    node.port.postMessage({ clip });
+    note.textContent = 'Every patch now plays ' + picked.name + (clip.length === SECONDS * ctx.sampleRate ? ', the first minute.' : '.');
   } catch (err) {
-    note.textContent = 'Could not read that file. Try a WAV, MP3 or M4A.';
+    if (file.files[0] === picked) note.textContent = 'Could not read that file. Try a WAV, MP3 or M4A.';
   }
   if (!card) ctx.suspend();
 });
