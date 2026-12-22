@@ -1,16 +1,22 @@
-"""Write the Mischief catalogue, docs/index.html, from the patches' own constants.
+"""Write the Mischief catalogue in docs/ from the patches' own constants.
 
 Every knob value on the page is computed from the `equ` constants at the top
 of each patch, with the same formulas the patch uses. Hand-copied numbers
 drift every time a range changes, so the page is generated instead. The
-flasher site shows the same cards.
+flasher site shows the same cards. live.json and guitar.wav hold what
+docs/player.js plays: the patches' machine code and the guitar clip.
 
 Run it with `make docs`.
 """
 import hashlib
 import html
+import json
 import math
 import re
+import struct
+import subprocess
+import tempfile
+import wave
 from pathlib import Path
 
 FS = 32768
@@ -69,19 +75,21 @@ def code_hash(key):
     return hashlib.sha1('\n'.join(line for line in lines if line).encode()).hexdigest()[:12]
 
 
-def site_clips(pt):
-    """The clips on the patch's card in the catalogue, as (label, file name, (Rate, X, Amount, Mix)).
+def words(key):
+    """The patch's machine code, 128 numbers."""
+    with tempfile.NamedTemporaryFile(suffix='.bin') as f:
+        subprocess.run(['asfv1', '-q', '-b', 'patches/%s.asm' % key, f.name], check=True)
+        return list(struct.unpack('>128I', f.read()))
 
-    The file name holds a hash of the patch's code and the knob settings, so a
-    card never plays a clip of older code. tools/clips.py renders the files.
-    Mix is fully wet in the noon clip of a patch whose Mix line asks for it.
+
+def settings(pt):
+    """What the patch's buttons on the site set, as (label, (Rate, X, Amount, Mix)).
+
+    Mix is fully wet at Noon for a patch whose Mix line asks for it.
     """
     wet = 1.0 if pt['mix'].startswith('fully wet') else 0.5
-    settings = [('Noon', (0.5, 0.5, 0.5, wet))]
-    settings += [(n, (knob(r), knob(x), knob(a), knob(m))) for n, r, a, x, m in pt['presets']]
-    code = code_hash(pt['key'])
-    return [(n, '%s-%s.m4a' % (pt['key'], hashlib.sha1(repr((code, k)).encode()).hexdigest()[:10]), k)
-            for n, k in settings]
+    return ([('Dry guitar', (0.5, 0.5, 0.5, 0.0)), ('Noon', (0.5, 0.5, 0.5, wet))]
+            + [(n, (knob(r), knob(x), knob(a), knob(m))) for n, r, a, x, m in pt['presets']])
 
 
 def hz(f):
@@ -491,9 +499,9 @@ def dial(h):
     return '<span class="dial" style="--a:%gdeg" aria-hidden="true"></span>' % ((h - 12) * 30)
 
 
-def card(pt, places=(), clips=()):
+def card(pt, places=(), live=False):
     """One patch as an <article>. places lists (bank title, Mode) for each bank that holds it.
-    clips lists (label, file name) for each clip the card plays."""
+    live adds the controls that docs/player.js plays the patch with."""
     e = html.escape
     # The pedal's order is Control 1 Rate, Control 2 X, Control 3 Amount.
     rate, amount, x = pt['knobs']
@@ -514,16 +522,22 @@ def card(pt, places=(), clips=()):
     bench = '\n        <p class="bench"><span>Modelled on</span> %s</p>' % e(pt['bench']) if pt['bench'] else ''
     tags = '\n        <div class="tags">%s</div>' % tags if tags else ''
     issue = '\n      <p class="issue"><b>Known issue</b> %s</p>' % e(pt['issue']) if 'issue' in pt else ''
-    plays = ''.join('<button class="play" type="button" aria-pressed="false" data-src="audio/%s">%s</button>'
-                    % (e(f), e(n)) for n, f in clips)
-    plays = '\n      <div class="hear" role="group" aria-label="Listen to %s"><h4>Listen</h4>%s</div>' % (e(pt['name']), plays) if plays else ''
+    hear = ''
+    if live:
+        sets = settings(pt)
+        buttons = ''.join('<button class="set" type="button" aria-pressed="%s" data-knobs="%s">%s</button>'
+                          % (str(n == 'Noon').lower(), ' '.join('%g' % k for k in ks), e(n)) for n, ks in sets)
+        turns = ''.join('<label>%s<input type="range" min="0" max="1" step="0.01" value="%g" autocomplete="off"><output>%s</output></label>'
+                        % (n, k, clock(7 + 10 * k)) for n, k in zip(('Rate', 'X', 'Amount', 'Mix'), dict(sets)['Noon']))
+        hear = ('\n      <div class="hear" role="group" aria-label="Listen to %s"><button class="play" type="button">Play</button>'
+                '<div class="turn">%s</div><div class="sets">%s</div></div>' % (e(pt['name']), turns, buttons))
     return f'''
     <article class="patch g-{SLUG[pt['group']]}" id="{e(pt['key'])}">
       <header class="head">
         <h3>{e(pt['name'])}</h3>
         <p class="kind">{e(pt['kind'])}</p>{bench}{tags}
       </header>
-      <p class="what">{e(pt['what'])}</p>{plays}{issue}
+      <p class="what">{e(pt['what'])}</p>{hear}{issue}
       <p class="mix"><b>Mix</b> {e(sentence(pt['mix']))}</p>
       <div class="table-wrap"><table class="ranges">
         <thead><tr><th scope="col">Knob</th><th scope="col">7:00</th><th scope="col">Noon</th><th scope="col">5:00</th></tr></thead>
@@ -557,34 +571,6 @@ SOURCES = (
 )
 
 
-# One player for the whole page, so a new clip stops the one before it. The
-# buttons follow the audio element, because a media key or a phone call can
-# also pause it.
-PLAYER = '''<script>
-const audio = new Audio();
-let current = null;
-const failed = document.createElement('span');
-failed.setAttribute('role', 'status');
-failed.textContent = 'Could not play the clip. Try again.';
-function sync() {
-  document.querySelectorAll('.play[aria-pressed="true"]').forEach(b => b.setAttribute('aria-pressed', 'false'));
-  if (current && !audio.paused && !audio.error) current.setAttribute('aria-pressed', 'true');
-}
-for (const type of ['play', 'pause', 'ended', 'error']) audio.addEventListener(type, sync);
-audio.addEventListener('error', () => current.parentElement.append(failed));
-document.addEventListener('click', event => {
-  const button = event.target.closest('.play');
-  if (!button) return;
-  failed.remove();
-  if (button === current && !audio.paused && !audio.error) { audio.pause(); return; }
-  current = button;
-  audio.src = button.dataset.src;
-  audio.play().catch(sync);  // the error event reports a clip that does not load
-});
-</script>
-'''
-
-
 def places(key):
     return [(title, keys.index(key) + 1) for _, title, _, keys in banks() if key in keys]
 
@@ -614,7 +600,7 @@ def page():
     nav = ''.join('<a href="#group-%s">%s</a>' % (slug, e(g)) for g, slug, _ in groups)
     sections = ''.join(f'''
   <section class="group g-{slug}" id="group-{slug}" aria-labelledby="{slug}-h">
-    <h2 id="{slug}-h">{e(g)}</h2>{''.join(card(p, places(p['key']), [('Dry guitar', 'dry.m4a')] + [c[:2] for c in site_clips(p)]) for p in ps)}
+    <h2 id="{slug}-h">{e(g)}</h2>{''.join(card(p, places(p['key']), live=True) for p in ps)}
   </section>''' for g, slug, ps in groups)
     sources = ''.join('<li><a href="%s">%s</a></li>' % (e(u), e(t)) for t, u in SOURCES)
     n = len(every)
@@ -652,7 +638,9 @@ def page():
   <section id="patches" aria-labelledby="patches-h">
     <h2 id="patches-h">All patches</h2>
     <p class="hint">Each card shows what Control 1 to 3 set, with the value at 7:00, noon and 5:00, and three settings to start from.</p>
-    <p class="hint">Press a button under Listen to hear a card's patch. Noon has Rate, X and Amount at noon, and the other buttons are the card's presets. The clips are a synthesized guitar played through a simulator of the FV-1, so the pedal can sound different.</p>
+    <p class="hint">Press Play on a card and turn its knobs while it sounds. The buttons under the knobs are the card's presets. Your browser runs the patch's own machine code in a simulator of the FV-1. The simulator was checked against recordings of a real Arachnid, but the pedal can still sound different.</p>
+    <p class="hint">The guitar is synthesized. To hear the patches on your own playing, pick a recording of a dry guitar. The file stays on your device.</p>
+    <p class="own"><label for="own">Your recording</label> <input id="own" type="file" accept="audio/*"> <span id="own-status" role="status"></span></p>
     <div class="index">{index}</div>
   </section>
 {sections}
@@ -663,14 +651,25 @@ def page():
   <ul>{sources}</ul>
   <p>Mischief is on <a href="{REPO}">GitHub</a>. This page is generated from the patch files by <code>tools/guide.py</code>.</p>
 </footer>
-{PLAYER}</body>
+<script type="module" src="player.js"></script>
+</body>
 </html>
 '''
 
 
 def main():
+    import listen  # listen.py loads the simulator, which the flasher's cards do not need
+
     text = page()  # an error here leaves the old page in place
-    open('docs/index.html', 'w').write(text)
+    Path('docs/index.html').write_text(text)
+    live = {'peak': listen.PEAK, 'gain': listen.GAIN, 'patches': {p['key']: words(p['key']) for p in patches()}}
+    Path('docs/live.json').write_text(json.dumps(live, separators=(',', ':')) + '\n')
+    xs = listen.clip_samples('guitar')
+    with wave.open('docs/guitar.wav', 'wb') as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(listen.FS)
+        w.writeframes(struct.pack('<%dh' % len(xs), *(round(x / listen.PEAK * 32767) for x in xs)))
 
 
 if __name__ == '__main__':
